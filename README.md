@@ -61,7 +61,7 @@ pytest
 
 ## Related work
 
-[df-bisect](https://github.com/droppey/df-bisect) shrinks a DataFrame that triggers a failure, and [trainsect](https://github.com/habib-analyst/trainsect) bisects the steps of one training run. In research, [Gopher](https://arxiv.org/abs/2112.09745) finds training-data slices that explain a model's bias, and [ModelDiff](https://arxiv.org/abs/2211.12491) compares two learning algorithms through their training data. The ideas of slicing data and retraining without it are not new. What I had not found, as of December 2026, is a tool that applies them to the difference between two dataset versions and checks the answer against reverting random rows. If you know one, please open an issue.
+[df-bisect](https://pypi.org/project/df-bisect/) shrinks a DataFrame that triggers a failure, and [trainsect](https://github.com/habib-analyst/trainsect) bisects the steps of one training run. In research, [Gopher](https://arxiv.org/abs/2112.09745) finds training-data slices that explain a model's bias, and [ModelDiff](https://arxiv.org/abs/2211.12491) compares two learning algorithms through their training data. The ideas of slicing data and retraining without it are not new. What I had not found, as of December 2026, is a tool that applies them to the difference between two dataset versions and checks the answer against reverting random rows. If you know one, please open an issue.
 
 ## Author
 
