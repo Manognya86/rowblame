@@ -14,7 +14,7 @@ def evaluate(train, seed):
 print(blame(old_df, new_df, key="id", evaluate=evaluate, columns=["source", "month"]))
 ```
 
-It either names one slice, with the score you gain by reverting it, or says that no single slice is clearly harmful.
+It gives one of three answers: the slice to blame and the score you gain by reverting it, a warning that the update as a whole is harmful, or nothing clearly harmful.
 
 ## How it works
 
@@ -48,6 +48,7 @@ Rerun it with `python benchmarks/planted_faults.py "log loss"` or `accuracy`.
 
 - It retrains about 150 times with two slicing columns, so it suits models that train in seconds or minutes. Set `n_jobs` to run in parallel.
 - It names one slice, of at most two columns. If there are several faults, fix one and run it again.
+- Text columns with more than 50 different values are skipped, with a warning.
 - The benchmark is one small dataset with planted faults. I haven't tested it on a real production incident.
 - The intervals cover training noise, not test-set noise. Set `min_gain` to the smallest change you would act on.
 
@@ -60,7 +61,7 @@ pytest
 
 ## Related work
 
-[df-bisect](https://github.com/droppey/df-bisect) shrinks a DataFrame that triggers a failure, and [trainsect](https://github.com/habib-analyst/trainsect) bisects the steps of one training run. I had not found a tool that blames a slice of the difference between two dataset versions as of December 2026. If you know one, please open an issue.
+[df-bisect](https://github.com/droppey/df-bisect) shrinks a DataFrame that triggers a failure, and [trainsect](https://github.com/habib-analyst/trainsect) bisects the steps of one training run. In research, [Gopher](https://arxiv.org/abs/2112.09745) finds training-data slices that explain a model's bias, and [ModelDiff](https://arxiv.org/abs/2211.12491) compares two learning algorithms through their training data. The ideas of slicing data and retraining without it are not new. What I had not found, as of December 2026, is a tool that applies them to the difference between two dataset versions and checks the answer against reverting random rows. If you know one, please open an issue.
 
 ## Author
 

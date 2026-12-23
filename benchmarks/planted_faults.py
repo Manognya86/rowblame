@@ -80,7 +80,7 @@ def trial(fault, novel, seed, metric):
 
     model, ch = fit(old), diff(old, new, "id")
     loss = pd.Series(-np.log(true_class_prob(model, extra)), index=extra["id"]).loc[ch.index].to_numpy()
-    pool = _slices(ch, COLS, 14)
+    pool, _ = _slices(ch, COLS, 14)
     for a in [n for n in pool if n.startswith("month")]:
         for b in [n for n in pool if n.startswith("scanner")]:
             if (pool[a] & pool[b]).sum() >= 14:

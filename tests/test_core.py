@@ -65,3 +65,59 @@ def test_bad_input():
         diff(old, pd.concat([old, old]), "id")
     with pytest.raises(ValueError, match="same columns"):
         diff(old, old.drop(columns="a"), "id")
+
+
+def test_wholly_bad_update_is_reported_with_what_its_rows_share():
+    old, extra = make(400, 1), make(900, 2, start=1000)
+    extra["y"], extra["source"] = 1 - extra["y"], "shop"
+    r = blame(old, pd.concat([old, extra]), "id", evaluate, columns=["source"])
+    assert not r.blamed and r.update_hurts
+    assert "harmful" in str(r) and "source = 'shop'" in str(r)
+
+
+def log_loss_score(train, seed):
+    f = ["a", "b", "c"]
+    p = LogisticRegression().fit(train[f], train["y"]).predict_proba(TEST[f])
+    return float(np.log(p[np.arange(len(TEST)), TEST["y"]]).mean())
+
+
+def test_two_column_slice_with_spaces_in_the_names():
+    old, extra = make(400, 1), make(1200, 2, start=1000)
+    for d, s in ((old, 5), (extra, 6)):
+        r = np.random.default_rng(s)
+        d["vendor name"], d["vendor city"] = r.choice(["p", "q"], len(d)), r.choice(["k", "l"], len(d))
+    bad = (extra["vendor name"] == "p") & (extra["vendor city"] == "k")
+    extra.loc[bad, "y"] = 1 - extra.loc[bad, "y"]
+    r = blame(old, pd.concat([old, extra]), "id", log_loss_score, columns=["vendor name", "vendor city"])
+    assert r.slice == "vendor city = 'k' and vendor name = 'p'"
+
+
+def test_dates_are_sliced_into_ranges():
+    old, extra = make(400, 1), make(800, 2, start=1000)
+    old["day"] = pd.Timestamp("2026-01-01")
+    extra["day"] = pd.Timestamp("2026-02-01") + pd.to_timedelta(np.arange(800) % 80, "D")
+    bad = extra["day"] >= "2026-04-02"  # the last quarter of the dates
+    extra.loc[bad, "y"] = 1 - extra.loc[bad, "y"]
+    r = blame(old, pd.concat([old, extra]), "id", log_loss_score, columns=["day"])
+    assert r.blamed and set(r.rows) == set(extra.loc[bad, "id"])
+
+
+def test_finds_a_modified_slice():
+    old = make(900, 3)
+    new = old.copy()
+    new.loc[new["source"] == "app", "y"] = 1 - new.loc[new["source"] == "app", "y"]  # harmful
+    new.loc[new["source"] == "web", "c"] += 0.01  # harmless
+    r = blame(old, new, "id", log_loss_score, columns=["source"])
+    assert r.blamed and set(r.rows) == set(old.loc[old["source"] == "app", "id"])
+
+
+def test_clear_errors():
+    old = make(60, 0)
+    new = pd.concat([old, make(60, 1, start=100)])
+    with pytest.raises(ValueError, match="cannot slice on"):
+        blame(old, new, "id", evaluate, columns=["nope"])
+    with pytest.raises(ValueError, match="finite"):
+        blame(old, new, "id", lambda t, s: float("nan"), columns=["source"])
+    with pytest.warns(UserWarning, match="too many"):
+        old["note"], new["note"] = "n", [f"n{i}" for i in range(120)]
+        blame(old, new, "id", evaluate, columns=["note"])

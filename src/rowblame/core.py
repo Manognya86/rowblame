@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,6 +28,8 @@ class Report:
     gain: float | None = None  # score gained by reverting only this slice
     gain_ci: tuple[float, float] | None = None
     vs_random_ci: tuple[float, float] | None = None  # gain over reverting random changed rows
+    update_hurts: bool = False  # the update as a whole lowers the score by at least min_gain
+    shared: str = ""  # values that every changed row has in common
     trainings: int = 0
 
     def __str__(self):
@@ -35,8 +38,12 @@ class Report:
             out += [f"harmful slice: {self.slice} ({len(self.rows)} changed rows)",
                     f"reverting it changes the score by {self.gain:+.4f} (95% CI {self.gain_ci[0]:+.4f} to {self.gain_ci[1]:+.4f})",
                     f"compared with reverting as many random changed rows: 95% CI {self.vs_random_ci[0]:+.4f} to {self.vs_random_ci[1]:+.4f}"]
+        elif self.update_hurts:
+            out.append("the update as a whole is harmful, and no single slice of it explains why")
+            if self.shared:
+                out.append(f"every changed row has: {self.shared}")
         else:
-            out.append("no single slice is clearly harmful")
+            out.append("nothing clearly harmful found")
         return "\n".join(out + [f"models trained: {self.trainings}"])
 
 
@@ -68,25 +75,29 @@ def _revert(old, new, key, keys):
 
 
 def _slices(changes, columns, min_rows, bins=4):
-    out = {}
+    """Return {name: row mask} and {name: column}, leaving out repeats and slices covering every change."""
+    out, source = {}, {}
     for c in columns:
         s = changes[c]
-        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s) and s.nunique() > 12:
+        ordered = pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s)
+        if ordered and not pd.api.types.is_bool_dtype(s) and s.nunique() > 12:
             cats = pd.qcut(s, bins, duplicates="drop")
             named = {f"{c} in {iv}": (cats == iv).to_numpy(bool) for iv in cats.cat.categories}
         elif s.nunique() <= 50:
             named = {f"{c} = {v!r}" if isinstance(v, str) else f"{c} = {v}": (s == v).to_numpy(bool) for v in s.dropna().unique()}
         else:
+            warnings.warn(f"column {c!r} has {s.nunique()} text values, too many to slice on; skipped", stacklevel=3)
             continue
         if s.isna().any():
             named[f"{c} is missing"] = s.isna().to_numpy(bool)
         out.update(named)
+        source.update(dict.fromkeys(named, c))
     seen, unique = set(), {}
     for name, m in out.items():
         if min_rows <= m.sum() < len(m) and m.tobytes() not in seen:
             seen.add(m.tobytes())
             unique[name] = m
-    return unique
+    return unique, source
 
 
 def _ci(x):
@@ -107,6 +118,8 @@ def blame(old, new, key, evaluate, columns=None, seeds=10, min_gain=0.01, min_ro
         raise ValueError("old and new data are identical")
     if seeds < 3:
         raise ValueError("seeds must be at least 3")
+    if columns is not None and (unknown := [c for c in columns if c not in old.columns or c == key]):
+        raise ValueError(f"cannot slice on {unknown}: not in the data, or the key column")
     columns = [*(columns if columns is not None else [c for c in old.columns if c != key]), CHANGE, COLUMNS]
     min_rows = min_rows or max(5, len(changes) // 50)
     keys = changes.index.to_numpy()
@@ -118,7 +131,10 @@ def blame(old, new, key, evaluate, columns=None, seeds=10, min_gain=0.01, min_ro
         trained += len(jobs)
         def one(df, seed):
             return float(evaluate(df.sample(frac=1, replace=True, random_state=seed).reset_index(drop=True), seed))
-        return np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d, s) for d, s in jobs))
+        got = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d, s) for d, s in jobs))
+        if not np.isfinite(got).all():
+            raise ValueError("evaluate returned a score that is not a finite number")
+        return got
 
     def reverted(mask):
         return _revert(old, new, key, keys[mask])
@@ -126,6 +142,12 @@ def blame(old, new, key, evaluate, columns=None, seeds=10, min_gain=0.01, min_ro
     fresh = [10_000 + s for s in range(seeds)]  # never used while searching
     base = score([(d, s) for d in (old, new) for s in fresh]).reshape(2, -1)
     change, change_ci = float((base[1] - base[0]).mean()), _ci(base[1] - base[0])
+    shared = ", ".join(f"{c} = {changes[c].iloc[0]!r}" for c in columns
+                       if changes[c].notna().all() and changes[c].nunique() == 1 and str(changes[c].iloc[0]))
+
+    def nothing():
+        hurts = change <= -min_gain and change_ci[1] < 0
+        return Report(False, change, change_ci, update_hurts=hurts, shared=shared, trainings=trained)
 
     def race(pool):
         """Successive halving: more seeds for fewer slices. Returns {name: mean score}."""
@@ -139,15 +161,15 @@ def blame(old, new, key, evaluate, columns=None, seeds=10, min_gain=0.01, min_ro
             totals = {n: totals[n] for n in keep}
         return {n: float(np.mean(v)) for n, v in totals.items()}
 
-    singles = _slices(changes, columns, min_rows)
+    singles, column = _slices(changes, columns, min_rows)
     if not singles:
-        return Report(False, change, change_ci, trainings=trained)
+        return nothing()
     first = race(singles)
     pool = {n: singles[n] for n in first}
     for a in first:
         for b, m in singles.items():
             both = singles[a] & m
-            if a.split(" ")[0] != b.split(" ")[0] and min_rows <= both.sum() < 0.9 * min(singles[a].sum(), m.sum()):
+            if column[a] != column[b] and min_rows <= both.sum() < 0.9 * min(singles[a].sum(), m.sum()):
                 pool.setdefault(" and ".join(sorted((a, b))), both)
     final = race(pool)
     # Prefer the smallest slice that gains nearly as much as the best one.
@@ -166,5 +188,6 @@ def blame(old, new, key, evaluate, columns=None, seeds=10, min_gain=0.01, min_ro
     control = score([(reverted(random_mask()), s) for s in fresh])
     gain, gain_ci, vs_random = float((fixed - base[1]).mean()), _ci(fixed - base[1]), _ci(fixed - control)
     if gain < min_gain or gain_ci[0] <= 0 or vs_random[0] <= 0:
-        return Report(False, change, change_ci, trainings=trained)
-    return Report(True, change, change_ci, name, keys[mask], gain, gain_ci, vs_random, trained)
+        return nothing()
+    return Report(True, change, change_ci, name, keys[mask], gain, gain_ci, vs_random,
+                  change <= -min_gain and change_ci[1] < 0, shared, trained)
