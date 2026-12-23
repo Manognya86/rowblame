@@ -65,4 +65,4 @@ pytest
 
 ## Author
 
-[Manognya Lokesh Reddy](https://github.com/Manognya86). Built with AI assistance (Claude Code). MIT license.
+[Manognya Lokesh Reddy](https://github.com/Manognya86). Built with AI assistance. MIT license.
